@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Benchmark: GeoParquet vs Hosted Feature Service</title>
+
+  <link rel="stylesheet" href="https://js.arcgis.com/5.2/esri/themes/dark/main.css" />
+  <script type="module" src="https://js.arcgis.com/5.2/"></script>
+
+  <style>
+    html, body { height: 100%; margin: 0; }
+    [hidden] { display: none !important; }
+    .maps { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; height: 100%; background: var(--calcite-color-border-3); }
+    .maps arcgis-map { height: 100%; min-height: 0; }
+    @media (max-width: 900px) { .maps { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
+    .hint { color: var(--calcite-color-text-3); font-size: var(--calcite-font-size--2); margin: 4px 0 8px; }
+    calcite-block > * + * { margin-top: 8px; }
+    #busy { margin-top: 6px; }
+  </style>
+</head>
+
+<body>
+  <calcite-shell class="calcite-mode-dark">
+
+    <calcite-navigation slot="header">
+      <calcite-navigation-logo slot="logo" heading="Compare GeoParquet vs Feature Layer"
+        description="Load &amp; render time for raw points" icon="speed"></calcite-navigation-logo>
+      <calcite-action slot="content-end" id="togglePanel" icon="gear" text="Config" text-enabled></calcite-action>
+    </calcite-navigation>
+
+    <calcite-shell-panel id="shellPanel" slot="panel-end" position="end" width-scale="m" resizable>
+      <calcite-panel heading="Benchmark">
+
+        <calcite-block heading="Layer" icon-start="layers" collapsible expanded>
+          <calcite-label>Item ID GeoParquet (A)
+            <calcite-input-text id="parquetId" placeholder="32-character hexadecimal item ID"></calcite-input-text>
+          </calcite-label>
+          <calcite-label>Item ID Hosted Feature Service (B)
+            <calcite-input-text id="featureId" placeholder="32-character hexadecimal item ID"></calcite-input-text>
+          </calcite-label>
+          <calcite-label layout="inline">Synchronize both maps
+            <calcite-switch id="syncSwitch" checked></calcite-switch>
+          </calcite-label>
+          <div class="hint">Map A (GeoParquet) and map B (Feature Layer) are separate and both load the raw points as is. Each test uses the current position &amp; zoom of its own map; zoom in first to keep the point count reasonable.</div>
+          <calcite-button id="runBoth" width="full" icon-start="play">Test both (A then B)</calcite-button>
+          <calcite-button id="runParallel" width="full" kind="inverse" icon-start="layers-reference">Test simultaneously (A &amp; B in parallel)</calcite-button>
+          <calcite-button id="runParquet" width="full" appearance="outline" scale="s">Test GeoParquet</calcite-button>
+          <calcite-button id="runFeature" width="full" appearance="outline" scale="s">Test Feature Layer</calcite-button>
+        </calcite-block>
+
+        <calcite-block heading="Time Filter" icon-start="clock" collapsible expanded>
+          <calcite-label>Date Field
+            <calcite-select id="dateField" disabled><calcite-option>Load a layer first</calcite-option></calcite-select>
+          </calcite-label>
+          <calcite-label>Year
+            <calcite-select id="year" disabled></calcite-select>
+          </calcite-label>
+          <calcite-label>Month
+            <calcite-select id="month" disabled></calcite-select>
+          </calcite-label>
+          <calcite-label>Time slider
+            <calcite-select id="tsToggle" disabled>
+              <calcite-option value="off" selected>Off (Deactivate)</calcite-option>
+              <calcite-option value="on">On (Active)</calcite-option>
+            </calcite-select>
+          </calcite-label>
+          <calcite-label>Time slider step
+            <calcite-select id="tsStep" disabled>
+              <calcite-option value="months" selected>Monthly (1-year range)</calcite-option>
+              <calcite-option value="years">Yearly (1-year range)</calcite-option>
+            </calcite-select>
+          </calcite-label>
+          <calcite-button id="reset" width="full" appearance="outline" icon-start="reset" disabled>Reset filter</calcite-button>
+          <calcite-notice open scale="s" icon="information">
+            <div slot="message" id="filterInfo">Time slider is off (loading all data or per Year/Month).</div>
+          </calcite-notice>
+        </calcite-block>
+
+        <calcite-block heading="Status" icon-start="information" collapsible expanded>
+          <calcite-progress id="busy" type="indeterminate" text="Processing..." hidden></calcite-progress>
+          <calcite-notice id="statusNotice" open scale="s" kind="brand" icon="information">
+            <div slot="message" id="status">Set the map zoom &amp; position, then click Test both.</div>
+          </calcite-notice>
+        </calcite-block>
+
+        <calcite-block heading="Timing Results (Benchmark)" icon-start="table" collapsible expanded>
+          <calcite-notice id="diffNotice" open scale="s" kind="info" icon="compare">
+            <div slot="message" id="diffSummary">No A vs B comparison results yet.</div>
+          </calcite-notice>
+          <calcite-table id="benchTable" scale="s" striped caption="Benchmark results" hidden></calcite-table>
+          <calcite-button id="clearBench" width="full" appearance="outline" scale="s" icon-start="trash">Clear table</calcite-button>
+        </calcite-block>
+
+      </calcite-panel>
+    </calcite-shell-panel>
+
+    <div class="maps">
+      <arcgis-map id="mapA" basemap="dark-gray-vector" center="115, -2" zoom="4">
+        <arcgis-zoom slot="top-left"></arcgis-zoom>
+        <calcite-chip id="chipA" slot="top-right" kind="brand" appearance="solid">A · GeoParquet</calcite-chip>
+        <arcgis-scale-bar slot="bottom-left"></arcgis-scale-bar>
+        <arcgis-legend slot="bottom-left"></arcgis-legend>
+      </arcgis-map>
+      <arcgis-map id="mapB" basemap="dark-gray-vector" center="115, -2" zoom="4">
+        <arcgis-zoom slot="top-left"></arcgis-zoom>
+        <calcite-chip id="chipB" slot="top-right" kind="inverse" appearance="solid">B · Feature Layer</calcite-chip>
+        <arcgis-scale-bar slot="bottom-left"></arcgis-scale-bar>
+        <arcgis-legend slot="bottom-left"></arcgis-legend>
+      </arcgis-map>
+    </div>
+
+    <calcite-shell-center-row id="tsRow" slot="center-row" position="end" hidden>
+      <arcgis-time-slider mode="time-window" play-rate="1200" style="width:100%"></arcgis-time-slider>
+    </calcite-shell-center-row>
+
+  </calcite-shell>
+
+  <script type="module">
+    const CONFIG = {
+      portalUrl: "https://www.arcgis.com",
+      parquetId: "9993e56483ed4434b1381d1d7561d491",
+      featureId: "61072846164542eaa798c763689becd5",
+      yearRange: [2021, 2026],
+    };
+
+    const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const [esriConfig, Layer, PortalItem] = await $arcgis.import([
+      "@arcgis/core/config.js",
+      "@arcgis/core/layers/Layer.js",
+      "@arcgis/core/portal/PortalItem.js",
+    ]);
+    const reactiveUtils = await $arcgis.import("@arcgis/core/core/reactiveUtils.js");
+    esriConfig.portalUrl = CONFIG.portalUrl;
+
+    await customElements.whenDefined("calcite-select");
+
+    const timeSliderEl = document.querySelector("arcgis-time-slider");
+    const mk = (kind, tag, letter, mapId, chipId) => ({
+      kind, tag, letter, el: document.getElementById(mapId), chip: document.getElementById(chipId),
+      view: null, layer: null, busy: null, lv: null,
+    });
+    const SLOTS = {
+      parquet: mk("parquet", "GeoParquet", "A", "mapA", "chipA"),
+      feature: mk("feature", "Feature Layer", "B", "mapB", "chipB"),
+    };
+    const slotList = Object.values(SLOTS);
+    await Promise.all(slotList.map(async (s) => { await s.el.viewOnReady(); s.view = s.el.view; }));
+
+    const $ = (id) => document.getElementById(id);
+    const ui = {
+      shellPanel: $("shellPanel"), togglePanel: $("togglePanel"),
+      parquetId: $("parquetId"), featureId: $("featureId"),
+      runParquet: $("runParquet"), runFeature: $("runFeature"), runBoth: $("runBoth"), runParallel: $("runParallel"), syncSwitch: $("syncSwitch"),
+      status: $("status"), statusNotice: $("statusNotice"), busy: $("busy"),
+      dateField: $("dateField"), year: $("year"), month: $("month"),
+      tsToggle: $("tsToggle"), tsStep: $("tsStep"),
+      reset: $("reset"), filterInfo: $("filterInfo"),
+      benchTable: $("benchTable"), diffSummary: $("diffSummary"), diffNotice: $("diffNotice"), clearBench: $("clearBench"),
+    };
+    ui.parquetId.value = CONFIG.parquetId;
+    ui.featureId.value = CONFIG.featureId;
+
+    // Calcite helpers
+    const opt = (label, value) => {
+      const o = document.createElement("calcite-option");
+      o.label = label;
+      o.value = value;
+      return o;
+    };
+    const setDisabled = (els, d) => els.forEach((el) => { el.disabled = d; });
+    // calcite-select.value can be undefined/null until its options are processed
+    const val = (el) => (el.value == null ? "" : String(el.value));
+
+    ui.togglePanel.addEventListener("click", () => { ui.shellPanel.collapsed = !ui.shellPanel.collapsed; });
+
+    function setStatus(text, isError = false) {
+      ui.status.textContent = text;
+      ui.statusNotice.kind = isError ? "danger" : "brand";
+      ui.statusNotice.icon = isError ? "exclamation-mark-triangle" : "information";
+    }
+    const setFilterInfo = (t) => { ui.filterInfo.textContent = t; };
+
+    let benchmarkRunning = false;
+
+    let fields = [];
+    let yearMin = null;
+    let yearMax = null;
+    let isUpdatingSlider = false;
+    let sliderDebounceTimer = null;
+
+    const isSliderActive = () => ui.tsToggle.value === "on" && fields.length > 0;
+
+    const benchRows = [];
+    const fmtSec = (ms) => `${(ms / 1000).toFixed(2)}s`;
+    const fmtZoom = (z) => Number(z).toFixed(1);
+
+    function renderBench() {
+      if (!benchRows.length) {
+        ui.benchTable.hidden = true;
+        ui.benchTable.innerHTML = "";
+        ui.diffSummary.textContent = "No A vs B comparison results yet.";
+        ui.diffNotice.kind = "info";
+        return;
+      }
+
+      ui.benchTable.innerHTML = `
+        <calcite-table-row slot="table-header">
+          <calcite-table-header heading="Type"></calcite-table-header>
+          <calcite-table-header heading="Zoom"></calcite-table-header>
+          <calcite-table-header heading="Load"></calcite-table-header>
+          <calcite-table-header heading="Render"></calcite-table-header>
+          <calcite-table-header heading="Total"></calcite-table-header>
+        </calcite-table-row>
+        ${benchRows.map((r) => `
+          <calcite-table-row>
+            <calcite-table-cell><b>${r.tag}</b><br><small>${r.filterLabel}</small></calcite-table-cell>
+            <calcite-table-cell>${fmtZoom(r.zoom)}</calcite-table-cell>
+            <calcite-table-cell>${fmtSec(r.loadMs)}</calcite-table-cell>
+            <calcite-table-cell>${fmtSec(r.renderMs)}</calcite-table-cell>
+            <calcite-table-cell><b>${fmtSec(r.totalMs)}</b></calcite-table-cell>
+          </calcite-table-row>`).join("")}`;
+      ui.benchTable.hidden = false;
+
+      const latestP = [...benchRows].reverse().find((r) => r.kind === "parquet");
+      const latestF = [...benchRows].reverse().find((r) => r.kind === "feature");
+      if (latestP && latestF) {
+        const delta = latestF.totalMs - latestP.totalMs;
+        const pct = latestF.totalMs > 0 ? Math.abs((delta / latestF.totalMs) * 100).toFixed(1) : "0.0";
+        const zoomNote = ` (zoom ${fmtZoom(latestP.zoom)} vs ${fmtZoom(latestF.zoom)})`;
+        ui.diffNotice.kind = "success";
+        if (delta > 0) {
+          ui.diffSummary.innerHTML = `GeoParquet <b>${fmtSec(delta)} (${pct}%) faster</b> than Feature Layer${zoomNote}.`;
+        } else if (delta < 0) {
+          ui.diffSummary.innerHTML = `Feature Layer <b>${fmtSec(Math.abs(delta))} (${pct}%) faster</b> than GeoParquet${zoomNote}.`;
+        } else {
+          ui.diffSummary.textContent = `Both total times are equal${zoomNote}.`;
+        }
+      }
+    }
+
+    // Keep the two maps in sync (pan/zoom on one moves the other)
+    let syncOn = true;
+    const [vA, vB] = slotList.map((s) => s.view);
+    for (const [from, to] of [[vA, vB], [vB, vA]]) {
+      reactiveUtils.watch(
+        () => from.viewpoint,
+        (vp) => { if (syncOn && vp && (from.interacting || from.animation)) to.viewpoint = vp; }
+      );
+    }
+    ui.syncSwitch.addEventListener("calciteSwitchChange", () => {
+      syncOn = ui.syncSwitch.checked;
+      if (syncOn) vB.viewpoint = vA.viewpoint;
+    });
+
+    const isDateType = (f) => f.type === "date" || f.type === "date-only" || f.type === "timestamp-offset";
+    const currentField = () => fields.find((f) => f.name === ui.dateField.value);
+
+    function configureTimeSlider() {
+      if (yearMin === null || yearMax === null) return;
+      const unit = ui.tsStep.value === "years" ? "years" : "months";
+      const start = new Date(Date.UTC(yearMin, 0, 1));
+      const end = new Date(Date.UTC(yearMax + 1, 0, 1));
+      const initialEnd = unit === "years"
+        ? new Date(Date.UTC(Math.min(yearMin + 1, yearMax + 1), 0, 1))
+        : new Date(Date.UTC(yearMin + 1, 0, 1));
+
+      isUpdatingSlider = true;
+      timeSliderEl.fullTimeExtent = { start, end };
+      timeSliderEl.stops = { interval: { value: 1, unit } };
+      timeSliderEl.timeExtent = { start: new Date(Date.UTC(yearMin, 0, 1)), end: initialEnd };
+      isUpdatingSlider = false;
+    }
+
+    function syncTimeSliderVisibility() {
+      const show = isSliderActive();
+      $("tsRow").hidden = !show;
+      ui.tsStep.disabled = !show;
+      if (!show && timeSliderEl.playing) timeSliderEl.stop();
+    }
+
+    function fillMonths() {
+      ui.month.replaceChildren(opt("All months", ""), ...MONTHS.map((m, i) => opt(m, String(i))));
+    }
+
+    function fillYears() {
+      const options = [opt("All years", "")];
+      for (let y = yearMax; y >= yearMin; y--) options.push(opt(String(y), String(y)));
+      ui.year.replaceChildren(...options);
+    }
+
+    async function setupFieldsFromLayer(targetLayer) {
+      const thisYear = new Date().getFullYear();
+      yearMin = Array.isArray(CONFIG.yearRange) ? CONFIG.yearRange[0] : thisYear - 20;
+      yearMax = Array.isArray(CONFIG.yearRange) ? CONFIG.yearRange[1] : thisYear;
+
+      let candidates = (targetLayer.fields || []).filter(isDateType);
+      if (!candidates.length) {
+        candidates = (targetLayer.fields || []).filter((f) => ["integer", "small-integer", "big-integer", "double", "single"].includes(f.type));
+      }
+
+      if (!candidates.length) {
+        fields = [];
+        ui.dateField.replaceChildren(opt("No date field", ""));
+        setDisabled([ui.dateField, ui.year, ui.month, ui.tsToggle, ui.tsStep, ui.reset], true);
+        syncTimeSliderVisibility();
+        return;
+      }
+
+      const prevSelected = ui.dateField.value;
+      fields = candidates;
+      ui.dateField.replaceChildren(...fields.map((f) => opt(`${f.alias || f.name} (${f.type})`, f.name)));
+      if (prevSelected && fields.some((f) => f.name === prevSelected)) ui.dateField.value = prevSelected;
+      if (!ui.year.children.length) fillYears();
+      if (!ui.month.children.length) fillMonths();
+      configureTimeSlider();
+      setDisabled([ui.dateField, ui.year, ui.month, ui.tsToggle, ui.reset], false);
+      syncTimeSliderVisibility();
+    }
+
+    function rangeClause(f, startMs, endMs) {
+      const lit = (ms) => {
+        const iso = new Date(ms).toISOString();
+        if (f.type === "date-only") return `DATE '${iso.slice(0, 10)}'`;
+        if (isDateType(f)) return `TIMESTAMP '${iso.slice(0, 19).replace("T", " ")}'`;
+        return String(ms);
+      };
+      return `(${f.name} >= ${lit(startMs)} AND ${f.name} < ${lit(endMs)})`;
+    }
+
+    function buildDropdownWhere(f) {
+      const y = val(ui.year), m = val(ui.month);
+      if (!f || (y === "" && m === "")) return null;
+
+      const years = [];
+      if (y !== "") years.push(Number(y));
+      else for (let i = yearMin; i <= yearMax; i++) years.push(i);
+
+      return years
+        .map((yr) => m !== ""
+          ? rangeClause(f, Date.UTC(yr, Number(m), 1), Date.UTC(yr, Number(m) + 1, 1))
+          : rangeClause(f, Date.UTC(yr, 0, 1), Date.UTC(yr + 1, 0, 1)))
+        .join(" OR ");
+    }
+
+    function buildSliderWhere(f) {
+      const extent = timeSliderEl.timeExtent;
+      if (!f || !isSliderActive() || !extent) return null;
+      const startMs = new Date(extent.start).getTime();
+      const endMs = new Date(extent.end).getTime();
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return null;
+      return rangeClause(f, startMs, endMs);
+    }
+
+    function buildWhere() {
+      const f = currentField();
+      if (!f) return null;
+      const clauses = [];
+      const dropWhere = buildDropdownWhere(f);
+      const sliderWhere = buildSliderWhere(f);
+      if (dropWhere) clauses.push(`(${dropWhere})`);
+      if (sliderWhere) clauses.push(sliderWhere);
+      return clauses.length ? clauses.join(" AND ") : null;
+    }
+
+    function shortFilterLabel() {
+      const y = val(ui.year), m = val(ui.month);
+      const parts = [];
+      if (y) parts.push(y);
+      if (m !== "" && MONTHS[Number(m)]) parts.push(MONTHS[Number(m)].slice(0, 3));
+      if (isSliderActive() && timeSliderEl.timeExtent) {
+        const s = new Date(timeSliderEl.timeExtent.start);
+        const e = new Date(new Date(timeSliderEl.timeExtent.end).getTime() - 1000);
+        parts.push(ui.tsStep.value === "years"
+          ? `TS:${s.getUTCFullYear()}-${e.getUTCFullYear()}`
+          : `TS:${MONTHS[s.getUTCMonth()].slice(0, 3)}${s.getUTCFullYear()}`);
+      }
+      return parts.length ? parts.join(", ") : "All data";
+    }
+
+    function applyOutFields(s) {
+      if (!s.layer) return;
+      const needed = new Set();
+      const f = currentField();
+      if (f) needed.add(f.name);
+      s.layer.outFields = [...needed];
+    }
+
+    function applyFilter() {
+      setFilterInfo(`Filter: ${shortFilterLabel()}.`);
+      const where = buildWhere();
+      slotList.forEach((s) => {
+        if (!s.layer) return;
+        applyOutFields(s);
+        s.layer.definitionExpression = where;
+      });
+    }
+
+    const refreshBusy = () => { ui.busy.hidden = !slotList.some((x) => x.lv?.updating); };
+
+    function clearSlot(s) {
+      s.busy?.remove();
+      s.busy = null;
+      s.lv = null;
+      if (s.layer) { s.view.map.remove(s.layer); s.layer.destroy(); }
+      s.layer = null;
+      s.chip.textContent = `${s.letter} · ${s.tag}`;
+      refreshBusy();
+    }
+
+    function waitLayerViewRendered(layerView) {
+      return new Promise((resolve) => {
+        if (!layerView.updating) return resolve();
+        const h = reactiveUtils.watch(() => layerView.updating, (updating) => {
+          if (!updating) { h.remove(); resolve(); }
+        });
+      });
+    }
+
+    function attachBusy(s, lv) {
+      s.busy?.remove();
+      s.lv = lv;
+      s.busy = reactiveUtils.watch(() => lv.updating, refreshBusy, { initial: true });
+    }
+
+    async function waitViewStationary(view) {
+      if (!view.stationary) await reactiveUtils.whenOnce(() => view.stationary);
+    }
+
+    // Benchmark one data source in its own map. t0 lets parallel runs share a start time.
+    async function benchSlot(s, itemId, t0 = performance.now()) {
+      const cleanId = (itemId || "").trim();
+      if (!cleanId) {
+        setStatus(`The Item ID for ${s.tag} is empty.`, true);
+        return null;
+      }
+
+      clearSlot(s);
+      setStatus(`Loading ${s.tag} metadata...`);
+
+      const loaded = await Layer.fromPortalItem({ portalItem: new PortalItem({ id: cleanId }) });
+      await loaded.load();
+      const loadMs = performance.now() - t0;
+
+      if (loaded.geometryType && loaded.geometryType !== "point") {
+        loaded.destroy();
+        setStatus(`${s.tag} is of type ${loaded.geometryType}. Only point layers are supported.`, true);
+        return null;
+      }
+
+      await setupFieldsFromLayer(loaded);
+      s.layer = loaded;
+      applyOutFields(s);
+      loaded.definitionExpression = buildWhere();
+
+      await waitViewStationary(s.view);
+
+      const tRender0 = performance.now();
+      s.view.map.add(loaded);
+      syncTimeSliderVisibility();
+      if (isSliderActive()) {
+        configureTimeSlider();
+        loaded.definitionExpression = buildWhere();
+      }
+
+      const lv = await s.el.whenLayerView(loaded);
+      await waitLayerViewRendered(lv);
+      const renderMs = performance.now() - tRender0;
+      attachBusy(s, lv);
+
+      return {
+        kind: s.kind, tag: s.tag, zoom: s.view.zoom, filterLabel: shortFilterLabel(),
+        loadMs, renderMs, totalMs: loadMs + renderMs,
+      };
+    }
+
+    function record(s, row) {
+      benchRows.push(row);
+      s.chip.textContent = `${s.letter} · ${s.tag} · ${fmtSec(row.totalMs)}`;
+    }
+
+    const setButtonsLoading = (on) => {
+      for (const b of [ui.runParquet, ui.runFeature, ui.runBoth, ui.runParallel]) b.disabled = on;
+    };
+    const idOf = (s) => (s.kind === "parquet" ? ui.parquetId : ui.featureId).value;
+
+    async function runSingle(kind) {
+      if (benchmarkRunning) return;
+      benchmarkRunning = true;
+      setButtonsLoading(true);
+      try {
+        const s = SLOTS[kind];
+        const row = await benchSlot(s, idOf(s));
+        if (row) {
+          record(s, row);
+          renderBench();
+          setStatus(`${s.tag} (zoom ${fmtZoom(row.zoom)}): Load ${fmtSec(row.loadMs)}, Render ${fmtSec(row.renderMs)}.`);
+        }
+      } catch (err) {
+        setStatus(`Test failed: ${err.message}`, true);
+      } finally {
+        benchmarkRunning = false;
+        setButtonsLoading(false);
+      }
+    }
+
+    // Sequential: A in map A, then B in map B
+    async function runComparison() {
+      if (benchmarkRunning) return;
+      benchmarkRunning = true;
+      setButtonsLoading(true);
+      try {
+        for (const s of slotList) {
+          const row = await benchSlot(s, idOf(s));
+          if (!row) return;
+          record(s, row);
+          renderBench();
+        }
+      } catch (err) {
+        setStatus(`Test failed: ${err.message}`, true);
+      } finally {
+        benchmarkRunning = false;
+        setButtonsLoading(false);
+      }
+    }
+
+    // Parallel: A and B load and render at the same time, each in its own map
+    async function runParallel() {
+      if (benchmarkRunning) return;
+      benchmarkRunning = true;
+      setButtonsLoading(true);
+      try {
+        const t0 = performance.now();
+        const rows = await Promise.all(slotList.map((s) => benchSlot(s, idOf(s), t0)));
+        const wallMs = performance.now() - t0;
+        if (rows.some((r) => !r)) return;
+        rows.forEach((r, i) => {
+          r.filterLabel = `Parallel · ${r.filterLabel}`;
+          record(slotList[i], r);
+        });
+        renderBench();
+        ui.diffSummary.innerHTML += `<br>Parallel total (from start of load until both maps finish rendering): <b>${fmtSec(wallMs)}</b>.`;
+        setStatus(`Parallel: A ${fmtSec(rows[0].totalMs)}, B ${fmtSec(rows[1].totalMs)}, total ${fmtSec(wallMs)}.`);
+      } catch (err) {
+        setStatus(`Test failed: ${err.message}`, true);
+      } finally {
+        benchmarkRunning = false;
+        setButtonsLoading(false);
+      }
+    }
+
+    function scheduleSliderFilter() {
+      if (isUpdatingSlider || !isSliderActive()) return;
+      clearTimeout(sliderDebounceTimer);
+      sliderDebounceTimer = setTimeout(() => applyFilter(), 120);
+    }
+
+    timeSliderEl.addEventListener("arcgisPropertyChange", (e) => {
+      if (e.detail?.name === "timeExtent") scheduleSliderFilter();
+    });
+    timeSliderEl.addEventListener("timeExtentChange", scheduleSliderFilter);
+
+    ui.runParquet.addEventListener("click", () => runSingle("parquet"));
+    ui.runFeature.addEventListener("click", () => runSingle("feature"));
+    ui.runBoth.addEventListener("click", runComparison);
+    ui.runParallel.addEventListener("click", runParallel);
+
+    ui.year.addEventListener("calciteSelectChange", applyFilter);
+    ui.month.addEventListener("calciteSelectChange", applyFilter);
+    ui.dateField.addEventListener("calciteSelectChange", applyFilter);
+    ui.tsToggle.addEventListener("calciteSelectChange", () => {
+      syncTimeSliderVisibility();
+      if (isSliderActive()) configureTimeSlider();
+      applyFilter();
+    });
+    ui.tsStep.addEventListener("calciteSelectChange", () => {
+      configureTimeSlider();
+      applyFilter();
+    });
+    ui.reset.addEventListener("click", () => {
+      ui.year.value = "";
+      ui.month.value = "";
+      ui.tsToggle.value = "off";
+      syncTimeSliderVisibility();
+      applyFilter();
+    });
+    ui.clearBench.addEventListener("click", () => {
+      benchRows.length = 0;
+      renderBench();
+    });
+  </script>
+</body>
+</html>
